@@ -4,11 +4,27 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 from models import Parameters, evolve, stellar_mdf
+from observations import load_gcs, parse_uploaded_metallicities, REFERENCE
 
 st.set_page_config(page_title='ChemWorks', page_icon='🌌', layout='wide')
 st.title('ChemWorks')
 st.subheader('Galactic Chemical Evolution')
-st.write('Explore how star formation, gas loss, gas accretion, and initial enrichment shape a galaxy’s chemical history.')
+st.write('Start with one model, discover how its stellar metallicity distribution forms, then compare different assumptions.')
+NAMES = ['Closed box', 'Leaky box', 'Accreting box', 'Pre-enriched box']
+COLORS = dict(zip(NAMES, ['#2563eb', '#e67e22', '#16a085', '#9b59b6']))
+DESCRIPTIONS = {
+    'Closed box': 'A pristine gas reservoir forms stars without gaining or losing gas.',
+    'Leaky box': 'Stars form while gas escapes with the same composition as the interstellar gas.',
+    'Accreting box': 'Gas enters at a rate proportional to star formation, replenishing and potentially diluting the reservoir.',
+    'Pre-enriched box': 'A closed box begins with metals already present in its gas.'}
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def observed_catalog():
+    try:
+        return load_gcs(), None
+    except ValueError as error:
+        return None, str(error)
+
 with st.sidebar:
     st.header('Shared physics')
     solar = st.number_input('Solar metal mass fraction Z☉', 0.005, 0.03, 0.014, 0.001, format='%.3f')
@@ -17,55 +33,159 @@ with st.sidebar:
     r = st.slider('Returned fraction R', 0.0, 0.8, 0.4, 0.05)
     efficiency = st.slider('Star formation efficiency ε (Gyr⁻¹)', 0.05, 1.0, 0.3, 0.05)
     duration = st.slider('Evolution time (Gyr)', 0.5, 14.0, 13.0, 0.5)
-    st.header('Model differences')
-    eta = st.slider('Leaky box: outflow / SFR (η)', 0.0, 5.0, 1.0, 0.1)
-    lam = st.slider('Accreting box: inflow / SFR (Λ)', 0.0, 2.0, 0.6, 0.05)
-    zin = st.slider('Accreting box: inflow Z / Z☉', 0.0, 0.5, 0.0, 0.05)
-    z0 = st.slider('Pre-enriched box: initial Z / Z☉', 0.01, 1.0, 0.1, 0.01)
-    st.caption('All models begin with one unit of gas and no stars. Pre-enriched means a closed box with initial metals.')
+    st.header('MDF display')
+    bins = st.slider('Number of metallicity bins', 20, 120, 60, 10)
+    threshold = st.slider('Metal-poor threshold [M/H]', -2.0, 0.0, -0.5, 0.1)
+    show_observed = st.checkbox('Show solar-neighborhood MDF', value=True)
+    uploaded = st.file_uploader('Optional observed sample (CSV)', type='csv',
+        help='One star per row, with a column named [M/H], mh, [Fe/H], or feh. Overrides the reference sample.')
+    st.caption('All models begin with one unit of gas and no stars. Shared physics applies to both model tabs.')
+
+observed, observed_error = None, None
+observed_label, abundance = 'GCS IRFM stars within 40 pc (2011)', '[M/H]'
+if show_observed:
+    if uploaded is not None:
+        try:
+            observed, abundance = parse_uploaded_metallicities(uploaded)
+            observed_label = 'Uploaded observed stars'
+        except (ValueError, pd.errors.ParserError, UnicodeError) as error:
+            observed_error = str(error)
+    else:
+        with st.spinner('Loading the solar-neighborhood reference sample…'):
+            observed, observed_error = observed_catalog()
+    if observed_error:
+        st.warning(observed_error + ' Model plots are still available.')
+        if uploaded is None and st.button('Retry observed catalog'):
+            observed_catalog.clear()
+            st.rerun()
+    if observed is not None:
+        st.caption(f'Observed reference: {observed_label}; N = {len(observed):,}.')
+        if abundance == '[Fe/H]':
+            st.warning('The uploaded data use [Fe/H]; the model predicts total [M/H]. This overlay is qualitative and assumes these abundance scales are comparable.')
 
 base = Parameters(yield_z=y*solar, return_fraction=r, efficiency=efficiency, duration=duration)
-params = {'Closed box': base, 'Leaky box': replace(base, outflow_loading=eta),
-          'Accreting box': replace(base, inflow_loading=lam, inflow_z=zin*solar),
-          'Pre-enriched box': replace(base, initial_z=z0*solar)}
-selected = st.multiselect('Compare models', list(params), default=list(params))
-histories = {name: evolve(params[name]) for name in selected}
-colors = dict(zip(params, ['#2563eb', '#e67e22', '#16a085', '#9b59b6']))
-tabs = st.tabs(['Chemical history', 'Stellar metallicity distribution', 'Gas and stars', 'Equations & activities'])
 
-def chart(x, ykey, xlabel, ylabel, scale=1):
+
+def model_parameters(names, prefix):
+    """Only display parameters needed by the models in this view."""
+    params = {name: base for name in names}
+    if 'Leaky box' in names:
+        eta = st.slider('Outflow / SFR (η)', 0.0, 5.0, 1.0, 0.1, key=prefix+'_eta')
+        params['Leaky box'] = replace(base, outflow_loading=eta)
+    if 'Accreting box' in names:
+        a, b = st.columns(2)
+        lam = a.slider('Inflow / SFR (Λ)', 0.0, 2.0, 0.6, 0.05, key=prefix+'_lambda')
+        zin = b.slider('Inflow Z / Z☉', 0.0, 0.5, 0.0, 0.05, key=prefix+'_zin')
+        params['Accreting box'] = replace(base, inflow_loading=lam, inflow_z=zin*solar)
+    if 'Pre-enriched box' in names:
+        z0 = st.slider('Initial Z / Z☉', 0.01, 1.0, 0.1, 0.01, key=prefix+'_z0')
+        params['Pre-enriched box'] = replace(base, initial_z=z0*solar)
+    return params
+
+
+def chart(histories, x, ykey, xlabel, ylabel, scale=1):
     fig = go.Figure()
     for name, h in histories.items():
         fig.add_scatter(x=h[x], y=h[ykey]/scale, name=name, mode='lines',
-                        line=dict(color=colors[name], width=3))
-    fig.update_layout(xaxis_title=xlabel, yaxis_title=ylabel, height=430,
-                      margin=dict(t=20), legend=dict(orientation='h', y=1.14))
+                        line=dict(color=COLORS[name], width=3))
+    fig.update_layout(xaxis_title=xlabel, yaxis_title=ylabel, height=360,
+                      margin=dict(t=25), legend=dict(orientation='h', y=1.18))
     return fig
 
-with tabs[0]:
-    a, b = st.columns(2)
-    a.plotly_chart(chart('time', 'metallicity', 'Time (Gyr)', 'Gas Z / Z☉', solar), width='stretch')
-    b.plotly_chart(chart('gas_fraction', 'metallicity', 'Gas fraction μ = Mg / (Mg + M★)', 'Gas Z / Z☉', solar), width='stretch')
-    st.caption('Stars inherit the gas metallicity at birth. Curves cover the same elapsed time; their final gas fractions differ.')
-with tabs[1]:
-    bins = st.slider('Number of metallicity bins', 20, 120, 60, 10)
+
+def mdf_chart(histories):
     upper = max([1.0] + [float(np.log10(max(h['metallicity'].max()/solar, 1e-8)))+0.1 for h in histories.values()])
-    edges = np.linspace(-5, upper, bins+1)
+    lower = -5.0
+    if observed is not None:
+        lower = min(lower, float(np.min(observed))-.05)
+        upper = max(upper, float(np.max(observed))+.05)
+    edges = np.linspace(lower, upper, bins+1)
     fig = go.Figure()
+    if observed is not None:
+        counts, _ = np.histogram(observed, edges)
+        density = counts/(len(observed)*np.diff(edges))
+        fig.add_bar(x=(edges[1:]+edges[:-1])/2, y=density, width=np.diff(edges),
+                    name=observed_label, marker_color='#9ca3af', opacity=.45)
     for name, h in histories.items():
         density = stellar_mdf(h, edges, solar)
-        fig.add_scatter(x=(edges[1:]+edges[:-1])/2, y=density, name=name,
-                        mode='lines', line=dict(color=colors[name], shape='hvh'))
-    fig.update_layout(xaxis_title='[M/H] ≈ log₁₀(Z/Z☉)', yaxis_title='Fraction of locked stellar mass per dex', height=450)
-    st.plotly_chart(fig, width='stretch')
-    st.caption('Each model is normalized by its total locked stellar mass. The plotted range starts at −5 dex; any lower-metallicity mass is omitted without renormalizing. This is a total-metallicity proxy, not an iron abundance prediction. No measurement scatter is applied.')
-    st.info('G-dwarf problem: the simple closed box predicts many metal-poor long-lived stars. Explore whether inflow or initial enrichment reduces that fraction.')
-with tabs[2]:
+        # Exact step edges, including the drop to zero at the end.
+        fig.add_scatter(x=np.repeat(edges, 2)[1:-1], y=np.repeat(density, 2),
+                        name=name, mode='lines', line=dict(color=COLORS[name], width=3))
+    fig.add_vline(x=threshold, line_dash='dot', line_color='#6b7280')
+    fig.update_layout(xaxis_title='Metallicity (dex): model [M/H] ≈ log₁₀(Z/Z☉)',
+        yaxis_title='Normalized distribution per dex', height=480,
+        legend=dict(orientation='h', y=1.16), margin=dict(t=60), bargap=0)
+    # Start with a useful view of the peak; the full tail remains accessible by zooming out.
+    fig.update_xaxes(range=[-2.5, max(0.7, upper)])
+    return fig
+
+
+def below_fraction(h):
+    """Fraction of locked mass formed below the threshold, from monotonic Z(t)."""
+    zcut = solar*10**threshold
+    return float(np.interp(zcut, h['metallicity'], h['stars'], left=0, right=h['stars'][-1])/h['stars'][-1])
+
+
+def display_results(params, prefix):
+    histories = {name: evolve(p, n=20001) for name, p in params.items()}
+    if not histories:
+        st.info('Select at least one model to compare.')
+        return
+    st.subheader('Stellar metallicity distribution')
+    st.plotly_chart(mdf_chart(histories), width='stretch', key=prefix+'_mdf')
+    st.caption('Stars retain their birth metallicity. The model weights locked stellar mass; for a fixed IMF and long-lived mass interval, this also traces surviving star counts. The observed histogram counts stars. No observational selection, stellar lifetimes, or abundance errors are modeled; this is a teaching comparison, not a fitted population model.')
+    rows = []
+    for name, h in histories.items():
+        rows.append({'Model': name, f'Fraction below {threshold:.1f} dex': below_fraction(h),
+                     'Final gas fraction': h['gas_fraction'][-1], 'Final gas Z / Z☉': h['metallicity'][-1]/solar})
+    if len(histories) == 1:
+        row = rows[0]
+        a, b, c = st.columns(3)
+        a.metric(f'Stars below {threshold:.1f} dex', f'{row[f"Fraction below {threshold:.1f} dex"]:.1%}')
+        b.metric('Final gas fraction', f'{row["Final gas fraction"]:.3f}')
+        c.metric('Final gas Z / Z☉', f'{row["Final gas Z / Z☉"]:.2f}')
+    else:
+        st.dataframe(pd.DataFrame(rows), hide_index=True)
+    if observed is not None:
+        st.caption(f'Observed fraction below {threshold:.1f} dex: {np.mean(observed < threshold):.1%} (on the {abundance} scale).')
     a, b = st.columns(2)
-    a.plotly_chart(chart('time', 'gas', 'Time (Gyr)', 'Gas mass / initial gas mass'), width='stretch')
-    b.plotly_chart(chart('time', 'stars', 'Time (Gyr)', 'Locked stellar mass / initial gas mass'), width='stretch')
-    st.plotly_chart(chart('time', 'sfr', 'Time (Gyr)', 'SFR / initial gas mass (Gyr⁻¹)'), width='stretch')
-with tabs[3]:
+    a.plotly_chart(chart(histories, 'time', 'metallicity', 'Time (Gyr)', 'Gas Z / Z☉', solar), width='stretch', key=prefix+'_zt')
+    b.plotly_chart(chart(histories, 'time', 'gas', 'Time (Gyr)', 'Gas mass / initial gas mass'), width='stretch', key=prefix+'_gas')
+    with st.expander('Metallicity versus gas fraction, stellar mass, and star formation'):
+        st.plotly_chart(chart(histories, 'gas_fraction', 'metallicity', 'Gas fraction μ = Mg / (Mg + M★)', 'Gas Z / Z☉', solar), width='stretch', key=prefix+'_zmu')
+        a, b = st.columns(2)
+        a.plotly_chart(chart(histories, 'time', 'stars', 'Time (Gyr)', 'Locked stellar mass / initial gas mass'), width='stretch', key=prefix+'_stars')
+        b.plotly_chart(chart(histories, 'time', 'sfr', 'Time (Gyr)', 'SFR / initial gas mass (Gyr⁻¹)'), width='stretch', key=prefix+'_sfr')
+    frames = []
+    for name,h in histories.items():
+        df = pd.DataFrame(h).rename(columns={'time':'time_gyr', 'metallicity':'Z'})
+        df.insert(0, 'model', name)
+        for key,value in vars(params[name]).items():
+            df['parameter_'+key] = value
+        df['solar_Z'] = solar
+        frames.append(df)
+    st.download_button('Download model histories (CSV)', pd.concat(frames).to_csv(index=False), prefix+'_chemical_evolution.csv', 'text/csv', key=prefix+'_download')
+
+single, compare, theory = st.tabs(['Single model', 'Compare models', 'Equations & activities'])
+with single:
+    if 'single_model' not in st.session_state:
+        st.session_state.single_model = NAMES[0]
+    def choose_model(name):
+        st.session_state.single_model = name
+    for col, name in zip(st.columns(4), NAMES):
+        col.button(name, key='choose_'+name, type='primary' if st.session_state.single_model == name else 'secondary',
+                   on_click=choose_model, args=(name,), width='stretch')
+    name = st.session_state.single_model
+    st.write(DESCRIPTIONS[name])
+    params = model_parameters([name], 'single')
+    st.info('Explore: does this model produce too many metal-poor stars compared with the observed sample?')
+    display_results(params, 'single')
+with compare:
+    selected = st.multiselect('Models to compare', NAMES, default=NAMES)
+    st.caption('Models share the sidebar physics and elapsed time. Model-specific controls below are independent of the Single model tab.')
+    params = model_parameters(selected, 'compare')
+    display_results(params, 'compare')
+with theory:
     st.markdown('''### A single, well-mixed gas reservoir
 These models assume instantaneous recycling, instantaneous mixing, a constant yield and returned fraction, and outflow with the same composition as the gas. Delayed Type Ia supernovae, individual elements, and spatial structure are omitted.
 The stellar mass includes long-lived stars and remnants. All masses are in units of the initial gas mass.''')
@@ -88,18 +208,15 @@ For the accreting box, Λ = 1−R gives constant gas mass; larger Λ makes the g
 5. Increase initial enrichment. Where do the lowest-metallicity stars go?
 
 Background: [MIT stellar and chemical evolution lecture](https://ocw.mit.edu/courses/8-902-astrophysics-ii-fall-2023/) and [Spitoni (2015), analytical chemical evolution models](https://doi.org/10.1093/mnras/stv1003).''')
+    st.markdown(f'''### Observed solar-neighborhood reference
+The default overlay retrieves **Casagrande et al. (2011), Geneva–Copenhagen Survey**, from VizieR catalog `J/A+A/530/A138/catalog`: IRFM sample (`pedig = irfm`), parallax ≥ 25 mas (nominal distance ≤ 40 pc), finite `[M/H]`. It is an unweighted nearby subset, **not** the paper's selection-corrected MDF or a complete census of surviving stars. It includes F/G dwarfs with different lifetimes, and is not restricted to an unevolved long-lived mass interval. Population selection, vertical structure, radial migration, and abundance uncertainties affect the comparison.
 
-if histories:
-    st.subheader('Final model values')
-    st.dataframe(pd.DataFrame([{'Model': name, 'Gas fraction': h['gas_fraction'][-1],
-        'Gas Z / Z☉': h['metallicity'][-1]/solar, 'Locked stellar mass': h['stars'][-1],
-        'Accreted mass': h['accreted'][-1], 'Expelled mass': h['expelled'][-1]} for name,h in histories.items()]), hide_index=True)
-    rows = []
-    for name,h in histories.items():
-        df = pd.DataFrame(h).rename(columns={'time':'time_gyr', 'metallicity':'Z'})
-        df.insert(0, 'model', name)
-        for key,value in vars(params[name]).items():
-            df['parameter_'+key] = value
-        df['solar_Z'] = solar
-        rows.append(df)
-    st.download_button('Download model histories (CSV)', pd.concat(rows).to_csv(index=False), 'chemical_evolution.csv', 'text/csv')
+This is a **2011 reference**, not a recent survey MDF. It is retrieved on demand and cached for one hour. If retrieval fails, no observational data are fabricated. Upload a CSV to use a newer sample. Uploaded samples receive no quality or completeness cuts; prepare those before upload.
+
+[Paper]({REFERENCE}) · [Catalog](https://vizier.cds.unistra.fr/viz-bin/VizieR?-source=J/A%2BA/530/A138). This app uses the VizieR catalogue access tool, CDS, Strasbourg, France ([DOI](https://doi.org/10.26093/cds/vizier)).
+
+### Reading the MDF
+The model counts the mass locked in long-lived stars **and remnants**; under a fixed IMF, its relative distribution traces counts within a fixed mass interval whose stars all survive. It does not explicitly evolve individual stellar lifetimes. The observed reference uses star counts, so the overlay illustrates shape differences rather than a precision test.
+
+Model histograms are normalized by total locked stellar mass, observed histograms by total sample size. Bins use the full displayed range, including the low-metallicity tail; the initial view zooms to −2.5 dex and above. Zoom out to inspect the tail. No metallicity zero-point shift, observational broadening, or Gaussian surrogate is applied.
+''')
