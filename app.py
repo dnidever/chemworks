@@ -133,6 +133,8 @@ def equation_panel(params):
         equations, values = st.columns([1.3, 1])
         with equations:
             st.latex(r'\psi=\epsilon M_g,\qquad \dot M_\star=(1-R)\psi')
+            st.markdown('**ψ (psi) is the star formation rate:** the mass of gas converted into stars per unit time. Here ψ = ε Mg, so a larger gas reservoir or efficiency produces more stars. A fraction R returns immediately to the gas; (1 − R)ψ remains locked in long-lived stars and remnants.')
+            st.caption('Physical star formation rates are often quoted in M☉ yr⁻¹. In this app, time is in Gyr and masses are normalized to the initial gas mass, so ψ is expressed in initial gas masses per Gyr.')
             st.latex(r'\dot M_g=-\left(1-R+\eta-\Lambda\right)\psi')
             st.latex(r'\dot Z=\epsilon\left[p(1-R)+\Lambda(Z_A-Z)\right]')
             st.caption('Mg: gas mass · M★: mass locked in stars and remnants · ψ: star formation rate · Z: gas metal mass fraction. A dot means a rate of change with time.')
