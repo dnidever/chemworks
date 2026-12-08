@@ -126,11 +126,61 @@ def below_fraction(h):
     return float(np.interp(zcut, h['metallicity'], h['stars'], left=0, right=h['stars'][-1])/h['stars'][-1])
 
 
+def equation_panel(params):
+    """Connect the governing equations with the current slider values."""
+    with st.container(border=True):
+        st.markdown('### Model equations & current parameters')
+        equations, values = st.columns([1.3, 1])
+        with equations:
+            st.latex(r'\psi=\epsilon M_g,\qquad \dot M_\star=(1-R)\psi')
+            st.latex(r'\dot M_g=-\left(1-R+\eta-\Lambda\right)\psi')
+            st.latex(r'\dot Z=\epsilon\left[p(1-R)+\Lambda(Z_A-Z)\right]')
+            st.caption('Mg: gas mass · M★: mass locked in stars and remnants · ψ: star formation rate · Z: gas metal mass fraction. A dot means a rate of change with time.')
+            if len(params) == 1:
+                name, p = next(iter(params.items()))
+                if name in ['Closed box', 'Pre-enriched box']:
+                    st.latex(r'Z=Z_0+p\ln(1/\mu),\qquad \mu=\frac{M_g}{M_g+M_\star}')
+                elif name == 'Leaky box':
+                    st.latex(r'Z=\frac{p(1-R)}{1-R+\eta}\ln\!\left(\frac{M_{g,0}}{M_g}\right)')
+                elif name == 'Accreting box':
+                    if p.inflow_loading > 0:
+                        st.latex(r'Z_{\rm eq}=Z_A+\frac{p(1-R)}{\Lambda},\qquad Z(t)=Z_{\rm eq}\left(1-e^{-\epsilon\Lambda t}\right)')
+                    else:
+                        st.latex(r'\Lambda=0:\qquad Z(t)=p(1-R)\epsilon t')
+        with values:
+            rows = [
+                ('p / Z☉', 'True yield per locked stellar mass', f'{y:.2f}'),
+                ('R', 'Returned fraction', f'{r:.2f}'),
+                ('ε', 'Star formation efficiency', f'{efficiency:.2f} Gyr⁻¹'),
+                ('t', 'Evolution time', f'{duration:.1f} Gyr'),
+                ('Z☉', 'Solar metal mass fraction', f'{solar:.3f}'),
+            ]
+            if len(params) == 1:
+                name, p = next(iter(params.items()))
+                if name == 'Leaky box':
+                    rows.append(('η', 'Outflow / SFR', f'{p.outflow_loading:.2f}'))
+                elif name == 'Accreting box':
+                    rows.extend([('Λ', 'Inflow / SFR', f'{p.inflow_loading:.2f}'),
+                                 ('Z_A / Z☉', 'Inflow metallicity', f'{p.inflow_z/solar:.2f}')])
+                elif name == 'Pre-enriched box':
+                    rows.append(('Z₀ / Z☉', 'Initial gas metallicity', f'{p.initial_z/solar:.2f}'))
+            st.markdown('| Parameter | Meaning | Current value |\n|---|---|---|\n' +
+                        '\n'.join(f'| {symbol} | {meaning} | {value} |' for symbol, meaning, value in rows))
+            st.caption('Change shared parameters in the sidebar; model-specific controls appear above. Λ and η are measured relative to the total SFR.')
+        if len(params) > 1:
+            st.markdown('| Model | η: outflow / SFR | Λ: inflow / SFR | Z₀ / Z☉ | Z_A / Z☉ |\n|---|---:|---:|---:|---:|\n' +
+                        '\n'.join(f'| {name} | {p.outflow_loading:.2f} | {p.inflow_loading:.2f} | {p.initial_z/solar:.2f} | {p.inflow_z/solar:.2f} |' for name, p in params.items()))
+        else:
+            p = next(iter(params.values()))
+            st.caption(f'Initial Z₀ / Z☉ = {p.initial_z/solar:.2f} · Inflow Λ = {p.inflow_loading:.2f} · Outflow η = {p.outflow_loading:.2f}. Inflow and outflow carry gas at metallicities Z_A and Z, respectively.')
+
+
 def display_results(params, prefix):
     histories = {name: evolve(p, n=20001) for name, p in params.items()}
     if not histories:
         st.info('Select at least one model to compare.')
         return
+    equation_panel(params)
     st.subheader('Stellar metallicity distribution')
     with st.container(horizontal=True, horizontal_alignment='center'):
         st.plotly_chart(mdf_chart(histories), width=850, height=560, key=prefix+'_mdf')
