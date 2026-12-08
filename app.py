@@ -168,7 +168,7 @@ def equation_panel(params):
                     rows.append(('Z₀ / Z☉', 'Initial gas metallicity', f'{p.initial_z/solar:.2f}'))
             st.markdown('| Parameter | Meaning | Current value |\n|---|---|---|\n' +
                         '\n'.join(f'| {symbol} | {meaning} | {value} |' for symbol, meaning, value in rows))
-            st.caption('Change shared parameters in the sidebar; model-specific controls appear above. Λ and η are measured relative to the total SFR.')
+            st.caption('Change shared parameters in the sidebar; model-specific controls appear below. Λ and η are measured relative to the total SFR.')
         if len(params) > 1:
             st.markdown('| Model | η: outflow / SFR | Λ: inflow / SFR | Z₀ / Z☉ | Z_A / Z☉ |\n|---|---:|---:|---:|---:|\n' +
                         '\n'.join(f'| {name} | {p.outflow_loading:.2f} | {p.inflow_loading:.2f} | {p.initial_z/solar:.2f} | {p.inflow_z/solar:.2f} |' for name, p in params.items()))
@@ -182,7 +182,6 @@ def display_results(params, prefix):
     if not histories:
         st.info('Select at least one model to compare.')
         return
-    equation_panel(params)
     st.subheader('Stellar metallicity distribution')
     with st.container(horizontal=True, horizontal_alignment='center'):
         st.plotly_chart(mdf_chart(histories), width=850, height=560, key=prefix+'_mdf')
@@ -230,13 +229,20 @@ with single:
                    on_click=choose_model, args=(name,), width='stretch')
     name = st.session_state.single_model
     st.write(DESCRIPTIONS[name])
-    params = model_parameters([name], 'single')
     st.info('Explore: does this model produce too many metal-poor stars compared with the observed sample?')
+    equations_slot = st.container()
+    params = model_parameters([name], 'single')
+    with equations_slot:
+        equation_panel(params)
     display_results(params, 'single')
 with compare:
     selected = st.multiselect('Models to compare', NAMES, default=NAMES)
     st.caption('Models share the sidebar physics and elapsed time. Model-specific controls below are independent of the Single model tab.')
+    equations_slot = st.container()
     params = model_parameters(selected, 'compare')
+    if params:
+        with equations_slot:
+            equation_panel(params)
     display_results(params, 'compare')
 with theory:
     st.markdown('''### A single, well-mixed gas reservoir
