@@ -113,7 +113,7 @@ def mdf_chart(histories):
                         name=name, mode='lines', line=dict(color=COLORS[name], width=3))
     fig.add_vline(x=threshold, line_dash='dot', line_color='#6b7280')
     fig.update_layout(xaxis_title='Metallicity (dex): model [M/H] ≈ log₁₀(Z/Z☉)',
-        yaxis_title='Normalized distribution per dex', height=480,
+        yaxis_title='Normalized distribution per dex', height=560,
         legend=dict(orientation='h', y=1.16), margin=dict(t=60), bargap=0)
     # Start with a useful view of the peak; the full tail remains accessible by zooming out.
     fig.update_xaxes(range=[-2.5, max(0.7, upper)])
@@ -132,7 +132,8 @@ def display_results(params, prefix):
         st.info('Select at least one model to compare.')
         return
     st.subheader('Stellar metallicity distribution')
-    st.plotly_chart(mdf_chart(histories), width='stretch', key=prefix+'_mdf')
+    with st.container(horizontal=True, horizontal_alignment='center'):
+        st.plotly_chart(mdf_chart(histories), width=850, height=560, key=prefix+'_mdf')
     st.caption('Stars retain their birth metallicity. The model weights locked stellar mass; for a fixed IMF and long-lived mass interval, this also traces surviving star counts. The observed histogram counts stars. No observational selection, stellar lifetimes, or abundance errors are modeled; this is a teaching comparison, not a fitted population model.')
     rows = []
     for name, h in histories.items():
